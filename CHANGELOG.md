@@ -9,8 +9,11 @@ Earlier changes are recorded in the workspace [`CHANGELOG.md`](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-04
+
 ### Changed
 
+- Requires `armature-core` 0.14, `armature-log` 0.4, `armature-security` 0.7.
 - Replaced the `chrono` dependency with `time` 0.3, since `chrono` is unmaintained ([RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)). No public type changed. `AdminConfig::date_format` / `datetime_format` are still `strftime`-style strings and the defaults render exactly as before. Formatting now uses `time`'s POSIX `strftime` support, so chrono-only specifiers (`%f`, `%.f`, `%.3f`, `%:z`, `%+`, `%v`, `%Z`) are not supported: a cell whose format uses one is shown unformatted. The same applies when the format cannot render the value (e.g. `%z` on an offset-less datetime); chrono panicked in that case.
 - Raised the MSRV to Rust 1.100 (`rust-version = "1.100"`); the CI MSRV job now checks on 1.100.0.
 
