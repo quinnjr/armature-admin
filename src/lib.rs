@@ -44,7 +44,7 @@
 //!     #[admin(widget = "email")]
 //!     email: String,
 //!     #[admin(readonly)]
-//!     created_at: DateTime<Utc>,
+//!     created_at: OffsetDateTime,
 //! }
 //!
 //! let admin = Admin::new()
