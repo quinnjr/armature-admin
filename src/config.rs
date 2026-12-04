@@ -1,6 +1,10 @@
 //! Admin configuration
 
 use serde::{Deserialize, Serialize};
+use time::format_description::well_known::Rfc3339;
+use time::format_description::{BorrowedFormatItem, parse_strftime_owned};
+use time::macros::format_description;
+use time::{Date, OffsetDateTime, PrimitiveDateTime};
 
 /// Admin dashboard configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,9 +27,16 @@ pub struct AdminConfig {
     /// Maximum number of rows a single CSV export may contain
     #[serde(default = "default_export_max_rows")]
     pub export_max_rows: usize,
-    /// Date format
+    /// `strftime`-style format for date cells (default `%Y-%m-%d`).
+    ///
+    /// Supports the POSIX `strftime` specifiers (`%Y`, `%m`, `%d`, `%b`,
+    /// `%e`, `%j`, …, with the `%-`, `%_` and `%0` padding flags); see
+    /// [`time::format_description::parse_strftime_owned`]. A format it can't
+    /// parse leaves values unformatted.
     pub date_format: String,
-    /// DateTime format
+    /// `strftime`-style format for datetime cells (default
+    /// `%Y-%m-%d %H:%M:%S`). Same syntax as [`date_format`](Self::date_format);
+    /// `%z` only renders for values that carry an offset.
     pub datetime_format: String,
     /// Logo URL
     pub logo_url: Option<String>,
@@ -49,26 +60,45 @@ fn default_export_max_rows() -> usize {
 impl AdminConfig {
     /// Format a raw date value using the configured `date_format`.
     ///
-    /// The value is parsed as an RFC 3339 / ISO-8601 date; on parse failure the
-    /// input is returned unchanged so unexpected shapes still render.
+    /// The value is parsed as an ISO-8601 calendar date (`YYYY-MM-DD`; month
+    /// and day may be unpadded). If it does not parse, or `date_format` is not
+    /// a format the formatter supports, the input is returned unchanged so
+    /// unexpected shapes still render.
     pub fn format_date(&self, raw: &str) -> String {
-        chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d")
-            .map(|d| d.format(&self.date_format).to_string())
-            .unwrap_or_else(|_| raw.to_string())
+        const DATE: &[BorrowedFormatItem<'_>] =
+            format_description!("[year]-[month padding:none]-[day padding:none]");
+
+        let Ok(format) = parse_strftime_owned(&self.date_format) else {
+            return raw.to_string();
+        };
+        Date::parse(raw, DATE)
+            .ok()
+            .and_then(|d| d.format(&format).ok())
+            .unwrap_or_else(|| raw.to_string())
     }
 
     /// Format a raw datetime value using the configured `datetime_format`.
     ///
-    /// Accepts RFC 3339 timestamps (with or without timezone); on parse failure
-    /// the input is returned unchanged.
+    /// Accepts RFC 3339 timestamps (kept in their own offset) and offset-less
+    /// `YYYY-MM-DDTHH:MM:SS` values. If the value does not parse, or
+    /// `datetime_format` cannot render it (e.g. `%z` for an offset-less value,
+    /// or an unsupported specifier), the input is returned unchanged.
     pub fn format_datetime(&self, raw: &str) -> String {
-        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
-            return dt.format(&self.datetime_format).to_string();
-        }
-        if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S") {
-            return dt.format(&self.datetime_format).to_string();
-        }
-        raw.to_string()
+        const NAIVE: &[BorrowedFormatItem<'_>] = format_description!(
+            "[year]-[month padding:none]-[day padding:none]T[hour padding:none]:[minute padding:none]:[second padding:none]"
+        );
+
+        let Ok(format) = parse_strftime_owned(&self.datetime_format) else {
+            return raw.to_string();
+        };
+        let formatted = if let Ok(dt) = OffsetDateTime::parse(raw, &Rfc3339) {
+            dt.format(&format).ok()
+        } else if let Ok(dt) = PrimitiveDateTime::parse(raw, NAIVE) {
+            dt.format(&format).ok()
+        } else {
+            None
+        };
+        formatted.unwrap_or_else(|| raw.to_string())
     }
 }
 
@@ -253,6 +283,78 @@ pub enum ThemePreset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_date_uses_the_default_strftime_format() {
+        let config = AdminConfig::default();
+        assert_eq!(config.format_date("2026-01-02"), "2026-01-02");
+        assert_eq!(config.format_date("2026-1-2"), "2026-01-02");
+        assert_eq!(config.format_date("not a date"), "not a date");
+        assert_eq!(config.format_date("2026-02-30"), "2026-02-30");
+    }
+
+    #[test]
+    fn format_date_honours_a_custom_strftime_format() {
+        let config = AdminConfig {
+            date_format: "%d/%m/%Y (%a %b %-d)".to_string(),
+            ..AdminConfig::default()
+        };
+        assert_eq!(config.format_date("2026-01-02"), "02/01/2026 (Fri Jan 2)");
+    }
+
+    #[test]
+    fn format_datetime_uses_the_default_strftime_format() {
+        let config = AdminConfig::default();
+        assert_eq!(
+            config.format_datetime("2026-01-02T03:04:05.678Z"),
+            "2026-01-02 03:04:05"
+        );
+        // RFC 3339 values keep their own offset, as with chrono.
+        assert_eq!(
+            config.format_datetime("2026-01-02T03:04:05+02:00"),
+            "2026-01-02 03:04:05"
+        );
+        assert_eq!(
+            config.format_datetime("2026-01-02 03:04:05z"),
+            "2026-01-02 03:04:05"
+        );
+        assert_eq!(
+            config.format_datetime("2026-01-02T03:04:05"),
+            "2026-01-02 03:04:05"
+        );
+        assert_eq!(config.format_datetime("yesterday"), "yesterday");
+    }
+
+    #[test]
+    fn format_datetime_honours_a_custom_strftime_format() {
+        let config = AdminConfig {
+            datetime_format: "%d.%m.%Y %I:%M %p %z".to_string(),
+            ..AdminConfig::default()
+        };
+        assert_eq!(
+            config.format_datetime("2026-01-02T15:04:05-05:30"),
+            "02.01.2026 03:04 PM -0530"
+        );
+        // An offset-less value cannot render `%z`: shown as-is, not a panic.
+        assert_eq!(
+            config.format_datetime("2026-01-02T15:04:05"),
+            "2026-01-02T15:04:05"
+        );
+    }
+
+    #[test]
+    fn unsupported_format_leaves_values_unformatted() {
+        let config = AdminConfig {
+            date_format: "%Q".to_string(),
+            datetime_format: "%Y %Z".to_string(),
+            ..AdminConfig::default()
+        };
+        assert_eq!(config.format_date("2026-01-02"), "2026-01-02");
+        assert_eq!(
+            config.format_datetime("2026-01-02T03:04:05Z"),
+            "2026-01-02T03:04:05Z"
+        );
+    }
 
     #[test]
     fn test_default_config() {
